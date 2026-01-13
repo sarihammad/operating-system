@@ -1,0 +1,426 @@
+#include "kernel/console.h"
+
+#include <stdarg.h>
+
+namespace {
+// glyph dimensions in pixels.
+constexpr k::u32 kGlyphWidth = 8;
+constexpr k::u32 kGlyphHeight = 8;
+
+// default console colors in rgb.
+constexpr k::u32 kFgColor = 0x00FFFFFF;
+constexpr k::u32 kBgColor = 0x00000000;
+
+// 8x8 ascii font, characters 32..127.
+const k::u8 kFont[96][8] = {
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 32
+    {0x18, 0x3C, 0x3C, 0x18, 0x18, 0x00, 0x18, 0x00}, // glyph for ascii 33
+    {0x36, 0x36, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 34
+    {0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00}, // glyph for ascii 35
+    {0x0C, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x0C, 0x00}, // glyph for ascii 36
+    {0x00, 0x63, 0x33, 0x18, 0x0C, 0x66, 0x63, 0x00}, // glyph for ascii 37
+    {0x1C, 0x36, 0x1C, 0x6E, 0x3B, 0x33, 0x6E, 0x00}, // glyph for ascii 38
+    {0x06, 0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 39
+    {0x18, 0x0C, 0x06, 0x06, 0x06, 0x0C, 0x18, 0x00}, // glyph for ascii 40
+    {0x06, 0x0C, 0x18, 0x18, 0x18, 0x0C, 0x06, 0x00}, // glyph for ascii 41
+    {0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00}, // glyph for ascii 42
+    {0x00, 0x0C, 0x0C, 0x3F, 0x0C, 0x0C, 0x00, 0x00}, // glyph for ascii 43
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x06}, // glyph for ascii 44
+    {0x00, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 45
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x00}, // glyph for ascii 46
+    {0x60, 0x30, 0x18, 0x0C, 0x06, 0x03, 0x01, 0x00}, // glyph for ascii 47
+    {0x3E, 0x63, 0x73, 0x7B, 0x6F, 0x67, 0x3E, 0x00}, // glyph for ascii 48
+    {0x0C, 0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x3F, 0x00}, // glyph for ascii 49
+    {0x1E, 0x33, 0x30, 0x1C, 0x06, 0x33, 0x3F, 0x00}, // glyph for ascii 50
+    {0x1E, 0x33, 0x30, 0x1C, 0x30, 0x33, 0x1E, 0x00}, // glyph for ascii 51
+    {0x38, 0x3C, 0x36, 0x33, 0x7F, 0x30, 0x78, 0x00}, // glyph for ascii 52
+    {0x3F, 0x03, 0x1F, 0x30, 0x30, 0x33, 0x1E, 0x00}, // glyph for ascii 53
+    {0x1C, 0x06, 0x03, 0x1F, 0x33, 0x33, 0x1E, 0x00}, // glyph for ascii 54
+    {0x3F, 0x33, 0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x00}, // glyph for ascii 55
+    {0x1E, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x1E, 0x00}, // glyph for ascii 56
+    {0x1E, 0x33, 0x33, 0x3E, 0x30, 0x18, 0x0E, 0x00}, // glyph for ascii 57
+    {0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x00}, // glyph for ascii 58
+    {0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x06}, // glyph for ascii 59
+    {0x18, 0x0C, 0x06, 0x03, 0x06, 0x0C, 0x18, 0x00}, // glyph for ascii 60
+    {0x00, 0x00, 0x3F, 0x00, 0x00, 0x3F, 0x00, 0x00}, // glyph for ascii 61
+    {0x06, 0x0C, 0x18, 0x30, 0x18, 0x0C, 0x06, 0x00}, // glyph for ascii 62
+    {0x1E, 0x33, 0x30, 0x18, 0x0C, 0x00, 0x0C, 0x00}, // glyph for ascii 63
+    {0x3E, 0x63, 0x7B, 0x7B, 0x7B, 0x03, 0x1E, 0x00}, // glyph for ascii 64
+    {0x0C, 0x1E, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x00}, // glyph for ascii 65
+    {0x3F, 0x66, 0x66, 0x3E, 0x66, 0x66, 0x3F, 0x00}, // glyph for ascii 66
+    {0x3C, 0x66, 0x03, 0x03, 0x03, 0x66, 0x3C, 0x00}, // glyph for ascii 67
+    {0x1F, 0x36, 0x66, 0x66, 0x66, 0x36, 0x1F, 0x00}, // glyph for ascii 68
+    {0x7F, 0x46, 0x16, 0x1E, 0x16, 0x46, 0x7F, 0x00}, // glyph for ascii 69
+    {0x7F, 0x46, 0x16, 0x1E, 0x16, 0x06, 0x0F, 0x00}, // glyph for ascii 70
+    {0x3C, 0x66, 0x03, 0x03, 0x73, 0x66, 0x7C, 0x00}, // glyph for ascii 71
+    {0x33, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x33, 0x00}, // glyph for ascii 72
+    {0x1E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00}, // glyph for ascii 73
+    {0x78, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E, 0x00}, // glyph for ascii 74
+    {0x67, 0x66, 0x36, 0x1E, 0x36, 0x66, 0x67, 0x00}, // glyph for ascii 75
+    {0x0F, 0x06, 0x06, 0x06, 0x46, 0x66, 0x7F, 0x00}, // glyph for ascii 76
+    {0x63, 0x77, 0x7F, 0x7F, 0x6B, 0x63, 0x63, 0x00}, // glyph for ascii 77
+    {0x63, 0x67, 0x6F, 0x7B, 0x73, 0x63, 0x63, 0x00}, // glyph for ascii 78
+    {0x1C, 0x36, 0x63, 0x63, 0x63, 0x36, 0x1C, 0x00}, // glyph for ascii 79
+    {0x3F, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x0F, 0x00}, // glyph for ascii 80
+    {0x1E, 0x33, 0x33, 0x33, 0x3B, 0x1E, 0x38, 0x00}, // glyph for ascii 81
+    {0x3F, 0x66, 0x66, 0x3E, 0x36, 0x66, 0x67, 0x00}, // glyph for ascii 82
+    {0x1E, 0x33, 0x07, 0x0E, 0x38, 0x33, 0x1E, 0x00}, // glyph for ascii 83
+    {0x3F, 0x2D, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00}, // glyph for ascii 84
+    {0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x3F, 0x00}, // glyph for ascii 85
+    {0x33, 0x33, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00}, // glyph for ascii 86
+    {0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00}, // glyph for ascii 87
+    {0x63, 0x63, 0x36, 0x1C, 0x1C, 0x36, 0x63, 0x00}, // glyph for ascii 88
+    {0x33, 0x33, 0x33, 0x1E, 0x0C, 0x0C, 0x1E, 0x00}, // glyph for ascii 89
+    {0x7F, 0x63, 0x31, 0x18, 0x4C, 0x66, 0x7F, 0x00}, // glyph for ascii 90
+    {0x1E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x1E, 0x00}, // glyph for ascii 91
+    {0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x40, 0x00}, // glyph for ascii 92
+    {0x1E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x1E, 0x00}, // glyph for ascii 93
+    {0x08, 0x1C, 0x36, 0x63, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 94
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF}, // glyph for ascii 95
+    {0x0C, 0x0C, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 96
+    {0x00, 0x00, 0x1E, 0x30, 0x3E, 0x33, 0x6E, 0x00}, // glyph for ascii 97
+    {0x07, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x3B, 0x00}, // glyph for ascii 98
+    {0x00, 0x00, 0x1E, 0x33, 0x03, 0x33, 0x1E, 0x00}, // glyph for ascii 99
+    {0x38, 0x30, 0x30, 0x3E, 0x33, 0x33, 0x6E, 0x00}, // glyph for ascii 100
+    {0x00, 0x00, 0x1E, 0x33, 0x3F, 0x03, 0x1E, 0x00}, // glyph for ascii 101
+    {0x1C, 0x36, 0x06, 0x0F, 0x06, 0x06, 0x0F, 0x00}, // glyph for ascii 102
+    {0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x1F}, // glyph for ascii 103
+    {0x07, 0x06, 0x36, 0x6E, 0x66, 0x66, 0x67, 0x00}, // glyph for ascii 104
+    {0x0C, 0x00, 0x0E, 0x0C, 0x0C, 0x0C, 0x1E, 0x00}, // glyph for ascii 105
+    {0x30, 0x00, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E}, // glyph for ascii 106
+    {0x07, 0x06, 0x66, 0x36, 0x1E, 0x36, 0x67, 0x00}, // glyph for ascii 107
+    {0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00}, // glyph for ascii 108
+    {0x00, 0x00, 0x33, 0x7F, 0x7F, 0x6B, 0x63, 0x00}, // glyph for ascii 109
+    {0x00, 0x00, 0x1F, 0x33, 0x33, 0x33, 0x33, 0x00}, // glyph for ascii 110
+    {0x00, 0x00, 0x1E, 0x33, 0x33, 0x33, 0x1E, 0x00}, // glyph for ascii 111
+    {0x00, 0x00, 0x3B, 0x66, 0x66, 0x3E, 0x06, 0x0F}, // glyph for ascii 112
+    {0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x78}, // glyph for ascii 113
+    {0x00, 0x00, 0x3B, 0x6E, 0x66, 0x06, 0x0F, 0x00}, // glyph for ascii 114
+    {0x00, 0x00, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x00}, // glyph for ascii 115
+    {0x08, 0x0C, 0x3E, 0x0C, 0x0C, 0x2C, 0x18, 0x00}, // glyph for ascii 116
+    {0x00, 0x00, 0x33, 0x33, 0x33, 0x33, 0x6E, 0x00}, // glyph for ascii 117
+    {0x00, 0x00, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00}, // glyph for ascii 118
+    {0x00, 0x00, 0x63, 0x6B, 0x7F, 0x3E, 0x36, 0x00}, // glyph for ascii 119
+    {0x00, 0x00, 0x63, 0x36, 0x1C, 0x36, 0x63, 0x00}, // glyph for ascii 120
+    {0x00, 0x00, 0x33, 0x33, 0x33, 0x3E, 0x30, 0x1F}, // glyph for ascii 121
+    {0x00, 0x00, 0x3F, 0x19, 0x0C, 0x26, 0x3F, 0x00}, // glyph for ascii 122
+    {0x38, 0x0C, 0x0C, 0x07, 0x0C, 0x0C, 0x38, 0x00}, // glyph for ascii 123
+    {0x18, 0x18, 0x18, 0x00, 0x18, 0x18, 0x18, 0x00}, // glyph for ascii 124
+    {0x07, 0x0C, 0x0C, 0x38, 0x0C, 0x0C, 0x07, 0x00}, // glyph for ascii 125
+    {0x6E, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 126
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // glyph for ascii 127
+};
+
+// framebuffer state and cursor position in character cells.
+kernel::FramebufferInfo g_fb{};
+bool g_ready = false;
+k::u32 g_col = 0;
+k::u32 g_row = 0;
+
+// return the number of whole character columns available.
+k::u32 max_cols() {
+  return g_fb.width / kGlyphWidth;
+}
+
+// return the number of whole character rows available.
+k::u32 max_rows() {
+  return g_fb.height / kGlyphHeight;
+}
+
+// convert rgb to the framebuffer's expected channel order.
+k::u32 convert_color(k::u32 rgb) {
+  if (g_fb.format == kernel::PixelFormat::kBgr) {
+    return rgb;
+  }
+  if (g_fb.format == kernel::PixelFormat::kRgb) {
+    const k::u32 r = (rgb >> 16) & 0xFF;
+    const k::u32 g = (rgb >> 8) & 0xFF;
+    const k::u32 b = rgb & 0xFF;
+    return (b << 16) | (g << 8) | r;
+  }
+  return rgb;
+}
+
+// write a pixel only when the console is ready and within bounds.
+void put_pixel(k::u32 x, k::u32 y, k::u32 rgb) {
+  if (!g_ready || x >= g_fb.width || y >= g_fb.height) {
+    return;
+  }
+  auto* fb = static_cast<k::u32*>(g_fb.base);
+  fb[y * g_fb.pixels_per_scanline + x] = convert_color(rgb);
+}
+
+// clear the screen and reset the text cursor.
+void clear_screen() {
+  if (!g_ready) {
+    return;
+  }
+  auto* fb = static_cast<k::u32*>(g_fb.base);
+  const k::u32 stride = g_fb.pixels_per_scanline;
+  const k::u32 bg = convert_color(kBgColor);
+  for (k::u32 y = 0; y < g_fb.height; ++y) {
+    k::u32* row = fb + y * stride;
+    for (k::u32 x = 0; x < stride; ++x) {
+      row[x] = bg;
+    }
+  }
+  g_col = 0;
+  g_row = 0;
+}
+
+// draw a single glyph at the given cell coordinates.
+void draw_glyph_at(char c, k::u32 col, k::u32 row) {
+  if (c < 32 || c > 127) {
+    c = '?';
+  }
+  const k::u8* glyph = kFont[static_cast<k::u8>(c) - 32];
+  const k::u32 base_x = col * kGlyphWidth;
+  const k::u32 base_y = row * kGlyphHeight;
+  for (k::u32 glyph_row = 0; glyph_row < kGlyphHeight; ++glyph_row) {
+    const k::u8 line = glyph[glyph_row];
+    for (k::u32 glyph_col = 0; glyph_col < kGlyphWidth; ++glyph_col) {
+      const bool on = (line >> glyph_col) & 0x1;
+      put_pixel(base_x + glyph_col, base_y + glyph_row, on ? kFgColor : kBgColor);
+    }
+  }
+}
+
+// scroll the framebuffer up by a number of text rows.
+void scroll_rows(k::u32 rows) {
+  if (!g_ready || rows == 0) {
+    return;
+  }
+  const k::u32 delta = rows * kGlyphHeight;
+  if (delta >= g_fb.height) {
+    clear_screen();
+    return;
+  }
+  auto* fb = static_cast<k::u32*>(g_fb.base);
+  const k::u32 stride = g_fb.pixels_per_scanline;
+  const k::u32 bg = convert_color(kBgColor);
+  for (k::u32 y = 0; y + delta < g_fb.height; ++y) {
+    k::u32* dst = fb + y * stride;
+    k::u32* src = fb + (y + delta) * stride;
+    for (k::u32 x = 0; x < stride; ++x) {
+      dst[x] = src[x];
+    }
+  }
+  for (k::u32 y = g_fb.height - delta; y < g_fb.height; ++y) {
+    k::u32* dst = fb + y * stride;
+    for (k::u32 x = 0; x < stride; ++x) {
+      dst[x] = bg;
+    }
+  }
+}
+
+// advance to the next line and scroll on overflow.
+void newline() {
+  g_col = 0;
+  ++g_row;
+  if (g_row >= max_rows()) {
+    scroll_rows(1);
+    g_row = max_rows() ? max_rows() - 1 : 0;
+  }
+}
+
+// write a number in decimal into a local buffer.
+void write_dec_impl(k::u64 value) {
+  char buf[32];
+  k::u32 len = 0;
+  do {
+    buf[len++] = static_cast<char>('0' + (value % 10));
+    value /= 10;
+  } while (value != 0);
+  while (len > 0) {
+    kernel::console::write_char(buf[--len]);
+  }
+}
+
+// write a number in hexadecimal with optional prefix and width.
+void write_hex_impl(k::u64 value, bool prefix, k::u32 width) {
+  static constexpr char kHexDigits[] = "0123456789abcdef";
+  char buf[32];
+  k::u32 len = 0;
+  do {
+    buf[len++] = kHexDigits[value & 0xF];
+    value >>= 4;
+  } while (value != 0);
+  while (len < width) {
+    buf[len++] = '0';
+  }
+  if (prefix) {
+    kernel::console::write("0x");
+  }
+  while (len > 0) {
+    kernel::console::write_char(buf[--len]);
+  }
+}
+} // namespace
+
+namespace kernel::console {
+// initialize the console from a framebuffer provided by the boot loader.
+void init(const FramebufferInfo* fb) {
+  if (!fb || !fb->base || fb->width == 0 || fb->height == 0) {
+    g_ready = false;
+    return;
+  }
+  g_fb = *fb;
+  g_ready = (g_fb.format != PixelFormat::kUnknown);
+  clear_screen();
+}
+
+// clear the console and reset the cursor.
+void clear() {
+  clear_screen();
+}
+
+// set the text cursor in character cells.
+void set_cursor(k::u32 col, k::u32 row) {
+  if (!g_ready) {
+    return;
+  }
+  const k::u32 cols = max_cols();
+  const k::u32 rows = max_rows();
+  g_col = cols ? (col < cols ? col : cols - 1) : 0;
+  g_row = rows ? (row < rows ? row : rows - 1) : 0;
+}
+
+// write a single character with wrapping and newline handling.
+void write_char(char c) {
+  if (!g_ready) {
+    return;
+  }
+  if (c == '\n') {
+    newline();
+    return;
+  }
+  if (g_col >= max_cols()) {
+    newline();
+  }
+  draw_glyph_at(c, g_col, g_row);
+  ++g_col;
+}
+
+// write a null-terminated string to the console.
+void write(const char* s) {
+  for (; s && *s; ++s) {
+    write_char(*s);
+  }
+}
+
+// write an unsigned integer in decimal.
+void write_dec(k::u64 value) {
+  if (!g_ready) {
+    return;
+  }
+  write_dec_impl(value);
+}
+
+// write a signed integer in decimal.
+void write_int(long long value) {
+  if (!g_ready) {
+    return;
+  }
+  if (value < 0) {
+    write_char('-');
+    const k::u64 magnitude =
+        static_cast<k::u64>(-(value + 1)) + 1;
+    write_dec_impl(magnitude);
+    return;
+  }
+  write_dec_impl(static_cast<k::u64>(value));
+}
+
+// write an unsigned integer in hexadecimal.
+void write_hex(k::u64 value, bool prefix) {
+  if (!g_ready) {
+    return;
+  }
+  write_hex_impl(value, prefix, 0);
+}
+
+// minimal formatted output: %% %c %s %d %u %x %p.
+void writef(const char* fmt, ...) {
+  if (!g_ready || !fmt) {
+    return;
+  }
+  va_list args;
+  va_start(args, fmt);
+  for (; *fmt; ++fmt) {
+    if (*fmt != '%') {
+      write_char(*fmt);
+      continue;
+    }
+    ++fmt;
+    if (*fmt == '%') {
+      write_char('%');
+      continue;
+    }
+    bool long_mod = false;
+    bool long_long_mod = false;
+    if (*fmt == 'l') {
+      long_mod = true;
+      if (*(fmt + 1) == 'l') {
+        long_long_mod = true;
+        ++fmt;
+      }
+      ++fmt;
+    }
+    switch (*fmt) {
+      case 'c': {
+        const int value = va_arg(args, int);
+        write_char(static_cast<char>(value));
+        break;
+      }
+      case 's': {
+        const char* value = va_arg(args, const char*);
+        write(value ? value : "(null)");
+        break;
+      }
+      case 'd': {
+        if (long_mod || long_long_mod) {
+          const long long value = va_arg(args, long long);
+          write_int(value);
+        } else {
+          const int value = va_arg(args, int);
+          write_int(value);
+        }
+        break;
+      }
+      case 'u': {
+        if (long_mod || long_long_mod) {
+          const unsigned long long value = va_arg(args, unsigned long long);
+          write_dec(static_cast<k::u64>(value));
+        } else {
+          const unsigned int value = va_arg(args, unsigned int);
+          write_dec(static_cast<k::u64>(value));
+        }
+        break;
+      }
+      case 'x': {
+        if (long_mod || long_long_mod) {
+          const unsigned long long value = va_arg(args, unsigned long long);
+          write_hex_impl(static_cast<k::u64>(value), false, 0);
+        } else {
+          const unsigned int value = va_arg(args, unsigned int);
+          write_hex_impl(static_cast<k::u64>(value), false, 0);
+        }
+        break;
+      }
+      case 'p': {
+        const void* value = va_arg(args, void*);
+        const k::u32 width = static_cast<k::u32>(sizeof(void*) * 2);
+        write_hex_impl(reinterpret_cast<k::u64>(value), true, width);
+        break;
+      }
+      default:
+        write_char('%');
+        if (*fmt) {
+          write_char(*fmt);
+        }
+        break;
+    }
+  }
+  va_end(args);
+}
+} // namespace kernel::console
